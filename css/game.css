@@ -1,0 +1,24 @@
+.top { display: flex; justify-content: center; align-items: center; gap: 15px; flex-wrap: wrap; }
+#hearts { font-size: 24px; }
+
+#board { --size: min(18vw, 70px); display: grid; grid-template-columns: repeat(4, var(--size)); gap: 2px; width: fit-content; margin: 15px auto; padding: 4px; background: var(--main); }
+.cell { width: var(--size); height: var(--size); background: var(--cell); font-size: 32px; display: flex; align-items: center; justify-content: center; cursor: pointer; user-select: none; -webkit-user-select: none; transition: background 0.3s; }
+.cell.right-edge  { margin-right: 4px; }   /* граница между блоками 2x2 */
+.cell.bottom-edge { margin-bottom: 4px; }
+.cell[data-fixed] { font-weight: bold; }
+.cell.hover    { background: var(--sel); }
+.cell.same     { background: var(--same); }
+.cell.selected { background: var(--sel); }
+.cell.focused  { outline: 3px solid var(--main); }
+.cell.wrong    { background: #ff6666; animation: shake 0.4s; }
+.cell.pop      { animation: pop 0.3s; }
+
+/* сенсорное управление: браузер не должен прокручивать/выделять при жестах на поле и палитре */
+#board, #palette { touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+
+#palette button { width: 55px; height: 55px; font-size: 26px; border-radius: 50%; padding: 0; }
+
+/* «призрак» цифры, который едет за пальцем при перетаскивании */
+.ghost { position: fixed; transform: translate(-50%, -140%); width: 60px; height: 60px; border-radius: 50%;
+         background: var(--main); color: #fff; font-size: 30px; display: flex; align-items: center; justify-content: center;
+         pointer-events: none; z-index: 30; opacity: 0.9; box-shadow: 0 4px 10px rgba(0,0,0,0.3); }

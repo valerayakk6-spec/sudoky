@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#ff3fa4">
+  <title>Barbie Sudoku</title>
+  <link rel="stylesheet" href="css/common.css">
+  <!-- сюда скрипт подставляет css текущего интерфейса -->
+  <link rel="stylesheet" id="screenCss" href="">
+</head>
+<body class="barbie">
+
+  <!-- Положи свою музыку рядом с index.html под именем music.mp3 -->
+  <audio id="music" src="music/Aqua_-_Barbie_Girl_76675733.mp3" loop></audio>
+
+  <!-- Сюда скрипт загружает html-файлы интерфейсов из папки screens -->
+  <div id="app"></div>
+
+  <!-- Всплывающее окно (правила, сообщения, подтверждение) -->
+  <div id="modal" class="hidden">
+    <div class="box" id="modalBox">
+      <div id="modalText"></div>
+      <button id="modalOk">OK</button>
+      <button id="modalCancel" class="hidden">Отмена</button>
+    </div>
+  </div>
+
+  <script src="script.js"></script>
+</body>
+</html>
