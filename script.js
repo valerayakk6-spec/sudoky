@@ -1,12 +1,9 @@
 const GIFS = ['gif/1.gif', 'gif/2.gif', 'gif/3.gif', 'gif/4.gif', 'gif/5.gif', 'gif/6.gif'];
 const MAX_MISTAKES = 3;
-const LONG_PRESS_MS = 600;   // сколько держать палец на клетке, чтобы стереть её
-const MOVE_TOLERANCE = 10;   // на сколько px палец может «дрожать», не считаясь движением
 const BASE = [1,2,3,4, 3,4,1,2, 2,1,4,3, 4,3,2,1]; // готовое решение, цифры потом перемешиваем
 
 // какой скрипт запускать после загрузки каждого интерфейса
 const screens = { menu: initMenu, game: initGame, settings: initSettings, collection: initCollection, win: initWin };
-const screenCache = {};   // сюда складываем уже загруженные html-образцы интерфейсов
 
 // состояние игры (не теряется при смене интерфейса)
 let level = '1', difficulty = 'normal';
@@ -16,175 +13,38 @@ let unlocked = Number(localStorage.getItem('unlocked')) || 0;
 let winSeconds = 0, newGif = '';
 
 const music = document.getElementById('music');
-function $(id) { return document.getElementById(id); }   // доступ к элементу (метод get)
-
-function vibrate(ms) { if (navigator.vibrate) navigator.vibrate(ms); }   // вибрация телефона (если есть)
+function $(id) { return document.getElementById(id); }//метод get
 
 
-/* =====================================================================
-   PROMISE — вспомогательные функции
-   Каждая из них создаёт объект Promise со своим смыслом:
-   resolve — «всё получилось», reject — «что-то пошло не так».
-   ===================================================================== */
+// ========== [НОВОЕ] PROMISE: три маленьких помощника ==========
+// пауза: промис выполнится (resolve) через ms миллисекунд
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-// Promise-обёртка над setTimeout: выполнится через ms миллисекунд
-function wait(ms) {
-  return new Promise(resolve => setTimeout(resolve, ms));
-}
+// промис, который ОТКЛОНЯЕТСЯ (reject) через ms миллисекунд — соперник для Promise.race
+const timeout = ms => new Promise((resolve, reject) => setTimeout(() => reject(new Error('сервер не отвечает')), ms));
 
-// Promise, который ОТКЛОНЯЕТСЯ (reject) по истечении времени.
-// Нужен для Promise.race: кто первый — тот и победил
-function timeout(ms) {
-  return new Promise((resolve, reject) =>
-    setTimeout(() => reject(new Error('Превышено время ожидания (' + ms + ' мс)')), ms));
-}
-
-// Загрузка картинки: resolve(img) — загрузилась, reject — файла нет
+// загрузка картинки: resolve(img) — загрузилась, reject — файла нет
 function loadImage(src) {
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error('Не загрузилась картинка ' + src));
+    img.onerror = () => reject(new Error('нет файла ' + src));
     img.src = src;
   });
 }
 
-// Запрос html-образца интерфейса. fetch НЕ считает 404 ошибкой,
-// поэтому сами выбрасываем ошибку — она превратится в reject
-function fetchScreen(name) {
-  return fetch('screens/' + name + '.html').then(r => {
-    if (!r.ok) throw new Error('Файл screens/' + name + '.html не найден (' + r.status + ')');
-    return r.text();
-  });
-}
 
-// Promise.all: грузим ВСЕ интерфейсы параллельно и кладём в кэш.
-// Когда все готовы — промис выполнен; если хоть один не загрузился — reject
-function preloadScreens() {
-  const names = [...Object.keys(screens), 'rules'];
-  return Promise.all(names.map(name =>
-    fetchScreen(name).then(html => { screenCache[name] = html; })
-  ));
-}
+// ========== [НОВОЕ] ПОЛЬЗОВАТЕЛЬСКИЕ СОБЫТИЯ: 3 шага ==========
+// ШАГ 1. СОЗДАНИЕ — только создаём объект события (имя + данные в detail)
+const createLevelComplete = seconds => new CustomEvent('levelcomplete', { detail: { seconds } });
+const createGameOver = () => new CustomEvent('gameover');
 
-// Берём html из кэша (Promise.resolve — готовый промис),
-// а если там нет — грузим с сервера. Promise.race: либо ответ, либо ошибка по таймеру
-function getScreen(name) {
-  if (screenCache[name]) return Promise.resolve(screenCache[name]);
-  return Promise.race([fetchScreen(name), timeout(5000)]);
-}
+// ШАГ 2. ВЫЗОВ — запускаем событие (dispatchEvent); вызываются из игровой логики
+const fireLevelComplete = seconds => document.dispatchEvent(createLevelComplete(seconds));
+const fireGameOver = () => document.dispatchEvent(createGameOver());
 
-
-/* =====================================================================
-   Генерация интерфейсов
-   Берём html-образец, подключаем css, запускаем скрипт интерфейса
-   ===================================================================== */
-function loadScreen(name) {
-  $('app').classList.add('loading');
-  return getScreen(name)
-    .then(html => {                                   // 1) получили html
-      $('screenCss').href = 'css/' + name + '.css';
-      $('app').innerHTML = html;
-      screens[name]();
-    })
-    .catch(err => {                                   // 2) любая ошибка в цепочке выше
-      $('app').textContent = 'Не удалось загрузить интерфейс: ' + err.message;
-      console.error(err);
-    })
-    .finally(() => {                                  // 3) выполняется в любом случае
-      $('app').classList.remove('loading');
-    });
-}
-
-function toast(text) {
-  const t = document.createElement('div');
-  t.className = 'toast';
-  t.textContent = text;
-  document.body.append(t);
-  wait(1500).then(() => t.remove());
-}
-
-// Модальное окно, которое ВОЗВРАЩАЕТ Promise:
-//  - кнопка «OK» (или клик по фону) -> resolve, игрок согласился / прочитал
-//  - «Отмена» (в режиме подтверждения) -> reject, игрок отказался
-//  - finally прячет окно при любом исходе
-function showModal(html, askConfirm = false) {
-  $('modalText').innerHTML = html;
-  $('modal').classList.remove('hidden');
-  $('modalCancel').classList.toggle('hidden', !askConfirm);
-
-  const answer = new Promise((resolve, reject) => {
-    $('modalOk').onclick = () => resolve('ok');
-    $('modalCancel').onclick = () => reject(new Error('Игрок нажал «Отмена»'));
-    $('modal').onclick = () => askConfirm ? reject(new Error('Игрок закрыл окно')) : resolve('ok');
-    $('modalBox').onclick = e => e.stopPropagation();   // клик по самому окну его не закрывает
-  });
-  return answer.finally(() => $('modal').classList.add('hidden'));
-}
-
-// Кнопки «назад». В игре (needConfirm) сначала спрашиваем подтверждение через Promise
-function bindBack(needConfirm = false) {
-  for (const b of document.getElementsByClassName('back')) {
-    b.onclick = () => {
-      if (!needConfirm) { loadScreen('menu'); return; }
-      showModal('<h2>Выйти в меню?</h2><p>Прогресс уровня будет потерян.</p>', true)
-        .then(() => loadScreen('menu'))                  // resolve — выходим
-        .catch(() => toast('Продолжаем игру 💖'));       // reject  — остаёмся
-    };
-  }
-}
-
-
-/* =====================================================================
-   ПОЛЬЗОВАТЕЛЬСКИЕ СОБЫТИЯ — три шага: создание, вызов, обработка
-   Три события: mistake (ошибка в клетке), levelcomplete (уровень пройден),
-   gameover (слишком много ошибок)
-   ===================================================================== */
-
-// ---------- ШАГ 1. СОЗДАНИЕ события (new CustomEvent) ----------
-// Здесь событие только СОЗДАЁТСЯ: имя, данные (detail) и всплытие (bubbles).
-// Ничего не происходит, пока событие не вызвано.
-function createMistakeEvent(count) {
-  return new CustomEvent('mistake', { detail: { count }, bubbles: true });
-}
-function createLevelCompleteEvent(seconds) {
-  return new CustomEvent('levelcomplete', { detail: { seconds }, bubbles: true });
-}
-function createGameOverEvent() {
-  return new CustomEvent('gameover', { detail: { reason: 'mistakes' }, bubbles: true });
-}
-
-// ---------- ШАГ 2. ВЫЗОВ события (dispatchEvent) ----------
-// Эти функции вызывает игровая логика, когда случилось что-то важное.
-function fireMistake(cell, count) {
-  cell.dispatchEvent(createMistakeEvent(count));   // событие «всплывёт» от клетки до document
-}
-function fireLevelComplete(seconds) {
-  document.dispatchEvent(createLevelCompleteEvent(seconds));
-}
-function fireGameOver() {
-  document.dispatchEvent(createGameOverEvent());
-}
-
-// ---------- ШАГ 3. ОБРАБОТКА события (addEventListener) ----------
-// Обработчики вешаем ОДИН раз при старте (см. конец файла).
-function onMistake(e) {
-  const cell = e.target;                 // клетка, на которой вызвали событие
-  const count = e.detail.count;          // данные, переданные при создании
-  console.log(e.type, 'клетка №' + cell.getAttribute('data-index'), 'ошибок:', count, 'bubbles:', e.bubbles);
-
-  cell.classList.add('wrong');
-  $('mistakes').innerText = 'Ошибки: ' + count + '/' + MAX_MISTAKES;
-  const heart = $('hearts').children[count - 1];           // дочерний элемент
-  if (heart) {
-    const broken = document.createElement('span');
-    broken.textContent = '💔';
-    heart.replaceWith(broken);
-  }
-  vibrate(200);
-}
-
-function onLevelComplete(e) {
+// ШАГ 3. ОБРАБОТКА — подписываемся на события (addEventListener)
+document.addEventListener('levelcomplete', e => {
   winSeconds = e.detail.seconds;
   if (unlocked < GIFS.length) {
     unlocked++;
@@ -193,25 +53,61 @@ function onLevelComplete(e) {
   } else {
     newGif = '';
   }
-  vibrate([100, 50, 100, 50, 200]);
   showModal('<h2>Зай, ты такая умная! 💖</h2>').then(() => loadScreen('win'));
+});
+document.addEventListener('gameover', () => {
+  showModal('<h2>Слишком много ошибок 😢</h2><p>Зай, не расстраивайся. Попробуй ещё раз!</p>').then(() => loadScreen('menu'));
+});
+
+
+//  Генерация интерфейсов п
+// Берём html-образец из screens, подключаем css из css, запускаем скрипт интерфейса
+function loadScreen(name) {
+  return Promise.race([fetch('screens/' + name + '.html'), timeout(5000)])   // [ИЗМЕНЕНО] кто быстрее: ответ или таймер
+    .then(r => { if (!r.ok) throw new Error('нет файла ' + name + '.html'); return r.text(); })   // [ИЗМЕНЕНО] 404 тоже ошибка
+    .then(html => {
+      $('screenCss').href = 'css/' + name + '.css';
+      $('app').innerHTML = html;
+      screens[name]();
+    })
+    .catch(err => {
+      $('app').textContent = 'Не удалось загрузить интерфейс: ' + err.message;   // [ИЗМЕНЕНО] показываем причину
+      console.error(err);
+    });
 }
 
-function onGameOver() {
-  showModal('<h2>Слишком много ошибок 😢</h2><p>Зай, не расстраивайся. Попробуй ещё раз!</p>')
-    .then(() => loadScreen('menu'));
+function toast(text) {
+  const t = document.createElement('div');
+  t.className = 'toast';
+  t.textContent = text;
+  document.body.append(t);
+  wait(1500).then(() => t.remove());   // [ИЗМЕНЕНО] было setTimeout
 }
 
-function setupGameEvents() {
-  document.addEventListener('mistake', onMistake);
-  document.addEventListener('levelcomplete', onLevelComplete);
-  document.addEventListener('gameover', onGameOver);
+// [ИЗМЕНЕНО] Окно через Promise: OK -> resolve, «Отмена» -> reject, finally прячет окно в любом случае
+function showModal(html, askConfirm = false) {
+  $('modalText').innerHTML = html;
+  $('modal').classList.remove('hidden');
+  $('modalCancel').classList.toggle('hidden', !askConfirm);   // кнопка «Отмена» только в режиме вопроса
+  return new Promise((resolve, reject) => {
+    $('modalOk').onclick = () => resolve();
+    $('modalCancel').onclick = () => reject(new Error('отмена'));
+    $('modal').onclick = () => askConfirm ? reject(new Error('отмена')) : resolve();   // клик по фону
+    $('modalBox').onclick = e => e.stopPropagation();                                  // а по самому окну — нет
+  }).finally(() => $('modal').classList.add('hidden'));
 }
 
+// [ИЗМЕНЕНО] в игре выход в меню — с вопросом (resolve — выходим, reject — остаёмся)
+function bindBack(needConfirm = false) {
+  for (const b of document.getElementsByClassName('back')) b.onclick = () => {
+    if (!needConfirm) { loadScreen('menu'); return; }
+    showModal('<h2>Выйти в меню?</h2><p>Прогресс уровня будет потерян.</p>', true)
+      .then(() => loadScreen('menu'))
+      .catch(() => toast('Продолжаем игру 💖'));
+  };
+}
 
-/* =====================================================================
-   1 Интерфейс. Старт игры
-   ===================================================================== */
+//  1 Интерфейс. старт игры
 function initMenu() {
   const logo = document.createElement('div');
   logo.id = 'logo';
@@ -220,7 +116,7 @@ function initMenu() {
 
   document.forms[0].level.value = level;     // доступ к форме по порядковому номеру
 
-  $('btnPlay').onclick = e => {              // on*-свойство
+  $('btnPlay').onclick = e => {    // on*-свойство
     startStamp = e.timeStamp;
     level = document.forms[0].level.value;
     loadScreen('game');
@@ -228,13 +124,11 @@ function initMenu() {
   $('btnSettings').onclick = () => loadScreen('settings');
   $('btnCollection').onclick = () => loadScreen('collection');
   $('btnRules').addEventListener('click', () => {
-    getScreen('rules')
-      .then(html => showModal(html))
-      .catch(() => toast('Не удалось загрузить правила'));
+    fetch('screens/rules.html').then(r => r.text()).then(showModal);
   });
 }
 
-/* 3 Интерфейс. Настройки */
+// 3 Интерфейс. настройки
 function initSettings() {
   const form = document.forms.settings; // по имени формы
   form.theme.value = document.body.className;// по имени поля
@@ -265,10 +159,7 @@ function initSettings() {
 music.volume = 0.5;
 music.addEventListener('volumechange', () => toast('Громкость: ' + Math.round(music.volume * 100) + '%'));
 
-
-/* =====================================================================
-   Генерация судоку
-   ===================================================================== */
+// Генерация судоку
 function canPlace(b, i, n) {
   const r = Math.floor(i / 4), c = i % 4;
   for (let k = 0; k < 16; k++) {
@@ -312,10 +203,7 @@ function newGame() {
   mistakes = 0; hintUsed = false; selected = null;
 }
 
-
-/* =====================================================================
-   2 Интерфейс. Основной игровой
-   ===================================================================== */
+// 2 Интерфейс  основной игровой
 function initGame() {
   newGame();
   buildBoard();
@@ -326,18 +214,54 @@ function initGame() {
   $('btnHint').onclick = hint;
   $('btnErase').onclick = erase;
 
-  initBoardTouch();      // сенсорное управление полем
-  initPaletteTouch();    // сенсорное перетаскивание цифр
-
-  // палитра: клик мышью (делегирование) и начало перетаскивания мышью
+  // палитра: клик (делегирование) и начало перетаскивания
   $('palette').addEventListener('click', e => {
     if (e.target.parentNode !== $('palette') || e.target.tagName !== 'BUTTON') return;
-    putDigitInSelected(Number(e.target.getAttribute('data-n')));
+    if (!selected) { toast('Сначала выбери клетку'); return; }
+    placeNumber(idx(selected), Number(e.target.getAttribute('data-n')));
   });
   $('palette').addEventListener('dragstart', e => {
     e.dataTransfer.setData('text/plain', e.target.getAttribute('data-n'));
   });
-  bindBack(true);   // в игре выход в меню — с подтверждением
+  initPaletteTouch();   // [НОВОЕ] то же перетаскивание, но пальцем
+  bindBack(true);       // [ИЗМЕНЕНО] true — спрашивать подтверждение выхода
+}
+
+// [НОВОЕ] СЕНСОРНЫЕ СОБЫТИЯ: перетаскивание цифры пальцем (touchstart -> touchmove -> touchend)
+function initPaletteTouch() {
+  const p = $('palette');
+  let digit = 0, ghost = null;   // ghost — кружок с цифрой, который едет за пальцем
+  const moveGhost = t => { ghost.style.left = t.clientX + 'px'; ghost.style.top = t.clientY + 'px'; };
+
+  p.addEventListener('touchstart', e => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    e.preventDefault();                          // чтобы браузер не прислал «эхо» мыши (click)
+    digit = Number(b.getAttribute('data-n'));
+    ghost = document.createElement('div');
+    ghost.className = 'ghost';
+    ghost.textContent = digit;
+    document.body.append(ghost);
+    moveGhost(e.touches[0]);
+  }, { passive: false });                        // passive:false — иначе preventDefault не работает
+
+  p.addEventListener('touchmove', e => {
+    e.preventDefault();                          // страница не прокручивается, пока тащим цифру
+    if (ghost) moveGhost(e.touches[0]);
+  }, { passive: false });
+
+  p.addEventListener('touchend', e => {
+    if (!ghost) return;
+    const t = e.changedTouches[0];
+    const el = document.elementFromPoint(t.clientX, t.clientY);   // что под пальцем
+    ghost.remove(); ghost = null;
+    const cell = el && el.closest('.cell');
+    if (cell) selectCell(cell);                  // опустили на клетку
+    else if (el !== e.target) return;            // отпустили мимо — отмена (el === e.target — это обычное касание цифры)
+    if (!selected) { toast('Сначала выбери клетку'); return; }
+    placeNumber(idx(selected), digit);
+  });
+  p.addEventListener('touchcancel', () => { if (ghost) ghost.remove(); ghost = null; });
 }
 
 function buildBoard() {
@@ -358,13 +282,14 @@ function buildBoard() {
     c.onclick = () => selectCell(c);
     c.onmouseover = () => c.classList.add('hover');
     c.onmouseout = () => c.classList.remove('hover');
-    // (сенсорные события поля — в initBoardTouch)
+    // сенсорные  [ИЗМЕНЕНО] было passive:true; теперь preventDefault убирает «эхо» мыши
+    c.addEventListener('touchstart', e => { e.preventDefault(); selectCell(c); console.log('touch, пальцев:', e.touches.length); }, { passive: false });
     // фокус
     c.addEventListener('focus', e => e.target.classList.add('focused'));
     c.addEventListener('blur', e => e.target.classList.remove('focused'));
     // конец анимации
     c.addEventListener('animationend', e => e.target.classList.remove(e.animationName === 'shake' ? 'wrong' : 'pop'));
-    // drag&drop мышью
+    // drag&drop
     c.addEventListener('dragover', e => e.preventDefault());
     c.addEventListener('drop', e => {
       e.preventDefault();
@@ -400,125 +325,7 @@ function buildPalette() {
   p.insertBefore(label, p.firstChild);
 }
 
-
-/* =====================================================================
-   СЕНСОРНЫЕ СОБЫТИЯ (телефон / планшет)
-   touchstart, touchmove, touchend, touchcancel
-   Жесты:
-     • касание клетки            — выбрать клетку
-     • долгое касание (0,6 с)    — стереть клетку (+ вибрация)
-     • касание двумя пальцами    — подсказка
-     • касание цифры внизу       — поставить цифру в выбранную клетку
-     • перетаскивание цифры      — «поднять» цифру пальцем и опустить на клетку
-   ===================================================================== */
-
-// Поле: выбор клетки, долгое нажатие, два пальца
-function initBoardTouch() {
-  const field = $('board');
-  let pressTimer = null;
-  let startX = 0, startY = 0;
-
-  field.addEventListener('touchstart', e => {
-    e.preventDefault();               // убираем «эхо» мыши (click, mouseover) после касания
-    clearTimeout(pressTimer);
-    console.log(e.type, 'пальцев на экране:', e.touches.length, ', на поле:', e.targetTouches.length);
-
-    if (e.touches.length === 2) {     // два пальца — подсказка
-      hint();
-      return;
-    }
-    const cell = e.target.closest('.cell');
-    if (!cell) return;
-    startX = e.touches[0].clientX;
-    startY = e.touches[0].clientY;
-    selectCell(cell);
-    pressTimer = setTimeout(() => {   // палец не отпущен — долгое нажатие
-      erase();
-      vibrate(40);
-    }, LONG_PRESS_MS);
-  }, { passive: false });             // passive:false — иначе preventDefault не сработает
-
-  field.addEventListener('touchmove', e => {
-    const t = e.touches[0];           // если палец реально поехал — это не долгое нажатие
-    if (Math.hypot(t.clientX - startX, t.clientY - startY) > MOVE_TOLERANCE) clearTimeout(pressTimer);
-  }, { passive: true });
-  field.addEventListener('touchend', () => clearTimeout(pressTimer));
-  field.addEventListener('touchcancel', () => clearTimeout(pressTimer));   // касание прервала система
-}
-
-// Палитра: касание = поставить цифру, перетаскивание = опустить цифру на клетку
-function initPaletteTouch() {
-  const palette = $('palette');
-  let touchId = null;                 // идентификатор «нашего» пальца (на случай нескольких)
-  let dragging = false;
-  let digit = 0, startX = 0, startY = 0;
-  let ghost = null, lastCell = null;
-
-  function findTouch(list) {          // ищем в списке касаний именно наш палец
-    return Array.from(list).find(t => t.identifier === touchId);
-  }
-  function cellUnder(x, y) {          // какая клетка под пальцем
-    const el = document.elementFromPoint(x, y);
-    return el ? el.closest('.cell') : null;
-  }
-  function endTouch() {
-    if (ghost) ghost.remove();
-    if (lastCell) lastCell.classList.remove('hover');
-    ghost = null; lastCell = null; touchId = null; dragging = false;
-  }
-
-  palette.addEventListener('touchstart', e => {
-    const btn = e.target.closest('button');
-    if (!btn || touchId !== null) return;
-    e.preventDefault();               // не даём браузеру начать свой drag&drop / click
-    const t = e.changedTouches[0];
-    touchId = t.identifier;
-    digit = Number(btn.getAttribute('data-n'));
-    startX = t.clientX;
-    startY = t.clientY;
-  }, { passive: false });
-
-  palette.addEventListener('touchmove', e => {
-    const t = findTouch(e.changedTouches);
-    if (!t) return;
-    e.preventDefault();               // страница не прокручивается, пока тянем цифру
-    if (!dragging && Math.hypot(t.clientX - startX, t.clientY - startY) > MOVE_TOLERANCE) {
-      dragging = true;                // палец сдвинулся — это перетаскивание, а не касание
-      ghost = document.createElement('div');
-      ghost.className = 'ghost';
-      ghost.textContent = digit;
-      document.body.append(ghost);
-    }
-    if (dragging) {
-      ghost.style.left = t.clientX + 'px';
-      ghost.style.top = t.clientY + 'px';
-      const cell = cellUnder(t.clientX, t.clientY);   // подсвечиваем клетку под пальцем
-      if (cell !== lastCell) {
-        if (lastCell) lastCell.classList.remove('hover');
-        if (cell) cell.classList.add('hover');
-        lastCell = cell;
-      }
-    }
-  }, { passive: false });
-
-  palette.addEventListener('touchend', e => {
-    const t = findTouch(e.changedTouches);
-    if (!t) return;
-    if (dragging) {                   // отпустили палец над клеткой — «уронили» цифру
-      const cell = cellUnder(t.clientX, t.clientY);
-      if (cell) { selectCell(cell); placeNumber(idx(cell), digit); }
-    } else {                          // не двигали — обычное касание
-      putDigitInSelected(digit);
-    }
-    endTouch();
-  });
-  palette.addEventListener('touchcancel', endTouch);
-}
-
-
-/* =====================================================================
-   Игровая логика
-   ===================================================================== */
+//  Игровая логика
 function idx(cell) { return Number(cell.getAttribute('data-index')); }
 
 function selectCell(cell) {
@@ -529,12 +336,6 @@ function selectCell(cell) {
   highlightSame();
 }
 
-// поставить цифру в выбранную клетку (общая функция для мыши и пальца)
-function putDigitInSelected(n) {
-  if (!selected) { toast('Сначала выбери клетку'); return; }
-  placeNumber(idx(selected), n);
-}
-
 // подсветка всех клеток с такой же цифрой
 function highlightSame() {
   const value = selected ? selected.textContent : '';
@@ -543,7 +344,7 @@ function highlightSame() {
 
 // если цифра стоит 4 раза — убираем её из выбора
 function updatePalette() {
-  for (const b of $('palette').querySelectorAll('button')) { // метод query
+  for (const b of $('palette').querySelectorAll('button')) { //метод query
     const n = Number(b.getAttribute('data-n'));
     const count = board.filter(v => v === n).length;
     b.style.display = count === 4 ? 'none' : '';
@@ -560,14 +361,21 @@ function placeNumber(i, n) {
   highlightSame();
   if (board.every((v, k) => v === solution[k])) {
     const seconds = Math.round((performance.now() - startStamp) / 1000);
-    fireLevelComplete(seconds);                 // ШАГ 2: вызов события «уровень пройден»
+    fireLevelComplete(seconds);   // [ИЗМЕНЕНО] ШАГ 2: вызов события (раньше создание и вызов были в одной строке)
   }
 }
 
 function mistake(cell) {
   mistakes++;
-  fireMistake(cell, mistakes);                  // ШАГ 2: вызов события «ошибка»
-  if (mistakes >= MAX_MISTAKES) fireGameOver(); // ШАГ 2: вызов события «игра окончена»
+  cell.classList.add('wrong');
+  $('mistakes').innerText = 'Ошибки: ' + mistakes + '/' + MAX_MISTAKES;
+  const heart = $('hearts').children[mistakes - 1];// дочерний элемент
+  if (heart) {
+    const broken = document.createElement('span');
+    broken.textContent = '💔';
+    heart.replaceWith(broken);
+  }
+  if (mistakes >= MAX_MISTAKES) fireGameOver();   // [ИЗМЕНЕНО] ШАГ 2: вызов события
 }
 
 function erase() {
@@ -600,24 +408,17 @@ document.addEventListener('keydown', e => {
   else if (e.key === 'ArrowLeft' && selected.previousSibling) { e.preventDefault(); selectCell(selected.previousSibling); }
 });
 
-
-/* =====================================================================
-   4 Интерфейс. Завершение уровня
-   ===================================================================== */
+//  4 Интерфейс завершение уровня
 function initWin() {
   $('winTime').innerText = 'Время: ' + winSeconds + ' сек.';
   if (newGif) {
-    // Promise: картинка либо загрузилась (then), либо нет (catch)
-    loadImage(newGif)
+    loadImage(newGif)                                   // [ИЗМЕНЕНО] картинка через Promise: then — загрузилась, catch — нет
       .then(img => {
         img.alt = 'новая gif';
         $('winGif').appendChild(img);
         $('winTime').after(document.createTextNode('Новая гифка в твоей коллекции!'));
       })
-      .catch(err => {
-        console.warn(err.message);
-        $('winGif').textContent = '🎁 Гифка добавлена, но файл не найден';
-      });
+      .catch(() => { $('winGif').textContent = '🎁 Файл гифки не найден'; });
   }
   if (level === '2') $('btnNext').innerText = 'Сыграть ещё';
   $('btnNext').onclick = e => {                         // переход на следующий уровень
@@ -629,7 +430,7 @@ function initWin() {
   bindBack();
 }
 
-/* 5 Интерфейс. Коллекция */
+// 5 Интерфейс коллекция
 function initCollection() {
   const counter = document.createElement('p');
   const tip = document.createElement('p');
@@ -638,7 +439,7 @@ function initCollection() {
   $('gifs').before(counter);
   $('gifs').after(tip);
 
-  const slots = [];
+  const slots = [];   // [НОВОЕ]
   for (let i = 0; i < GIFS.length; i++) {
     const slot = document.createElement('div');
     slot.className = 'slot';
@@ -647,32 +448,18 @@ function initCollection() {
     lock.textContent = '🔒';
     slot.appendChild(lock);
     $('gifs').appendChild(slot);
-    slots.push(slot);
+    slots.push(slot);   // [НОВОЕ]
   }
 
-  // Promise.allSettled: грузим все открытые гифки параллельно и ждём КАЖДУЮ,
-  // даже если какая-то не загрузилась (в отличие от Promise.all)
-  Promise.allSettled(GIFS.slice(0, unlocked).map(src => loadImage(src)))
-    .then(results => {
-      results.forEach((res, i) => {
-        if (res.status === 'fulfilled') {
-          res.value.alt = 'gif ' + (i + 1);
-          slots[i].replaceChild(res.value, slots[i].firstChild); // замок заменяем на gif
-        } else {
-          slots[i].firstChild.textContent = '❌';
-          console.warn(res.reason.message);
-        }
-      });
+  // [ИЗМЕНЕНО] Promise.allSettled: грузим все открытые гифки сразу и ждём КАЖДУЮ, даже если какая-то не найдена
+  Promise.allSettled(GIFS.slice(0, unlocked).map(src => loadImage(src))).then(results => {
+    results.forEach((r, i) => {
+      if (r.status === 'fulfilled') slots[i].replaceChild(r.value, slots[i].firstChild); // замок заменяем на gif
+      else slots[i].firstChild.textContent = '❌';
     });
+  });
   bindBack();
 }
 
-
-/* =====================================================================
-   Старт
-   ===================================================================== */
-setupGameEvents();   // ШАГ 3: подключаем обработчики пользовательских событий
-
-preloadScreens()                                       // Promise.all: грузим все интерфейсы
-  .catch(err => console.warn('Предзагрузка не удалась:', err.message))
-  .then(() => loadScreen('menu'));                     // в любом случае показываем меню
+// Старт
+loadScreen('menu');
